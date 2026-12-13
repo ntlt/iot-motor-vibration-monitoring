@@ -11,6 +11,8 @@ _window_size = 1
 _samples = []
 _previous_sample = None
 _flagged_windows = 0
+_normal_windows = 0
+_anomaly = False
 
 
 def window_features(samples):
@@ -18,13 +20,15 @@ def window_features(samples):
 
 
 def reset():
-    global _previous_sample, _flagged_windows
+    global _previous_sample, _flagged_windows, _normal_windows, _anomaly
     _flagged_windows = 0
+    _normal_windows = 0
+    _anomaly = False
     _samples.clear()
     _previous_sample = None
 
 def detect(sample):
-    global _model, _modified, _window_size, _previous_sample, _flagged_windows
+    global _model, _modified, _window_size, _previous_sample, _flagged_windows, _normal_windows, _anomaly
     if not MODEL.exists():
         return None
     modified = MODEL.stat().st_mtime_ns
@@ -50,6 +54,11 @@ def detect(sample):
         score = float(_model.decision_function(x)[0])
         flagged = bool(_model.predict(x)[0] == 1)
         _flagged_windows = _flagged_windows + 1 if flagged else 0
-        return {'anomaly': _flagged_windows >= 2, 'anomalyScore': score}
+        _normal_windows = 0 if flagged else _normal_windows + 1
+        if _flagged_windows >= 5:
+            _anomaly = True
+        elif _normal_windows >= 3:
+            _anomaly = False
+        return {'anomaly': _anomaly, 'anomalyScore': score}
     x = [values]
     return {'anomaly': bool(_model.predict(x)[0] == -1), 'anomalyScore': float(-_model.decision_function(x)[0])}

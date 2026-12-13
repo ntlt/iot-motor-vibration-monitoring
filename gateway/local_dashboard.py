@@ -35,6 +35,7 @@ PAGE = '''<!doctype html>
     .metric span { display: block; color: #718697; font-size: 12px; margin-bottom: 6px; }
     .metric strong { font-size: 20px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     .temperature { margin-top: 18px; font-weight: 700; }
+    .events { margin-top: 18px; } .events table { width: 100%; border-collapse: collapse; } .events th, .events td { padding: 10px; border-bottom: 1px solid #e6edf2; text-align: left; } .events .abnormal { color: #c32632; font-weight: 800; } .events .normal { color: #087a45; font-weight: 800; }
     @media(max-width: 650px) { .layout { grid-template-columns: 1fr; } main { margin-top: 24px; } .metric { padding: 10px; } .metric strong { font-size: 17px; } }
   </style>
 </head>
@@ -61,9 +62,28 @@ PAGE = '''<!doctype html>
       <div class="metrics"><div class="metric"><span>TRỤC X</span><strong id="GyroXAxis">--</strong></div><div class="metric"><span>TRỤC Y</span><strong id="GyroYAxis">--</strong></div><div class="metric"><span>TRỤC Z</span><strong id="GyroZAxis">--</strong></div></div>
     </section>
   </div>
+  <section class="card events"><h2>Lịch sử sự kiện AI</h2><p class="hint">Ghi lại khi trạng thái AI thay đổi. Dữ liệu lưu trên máy này.</p><table><thead><tr><th>Thời gian</th><th>Trạng thái</th><th>Nhiệt độ</th></tr></thead><tbody id="events"><tr><td colspan="3">Chưa có sự kiện</td></tr></tbody></table></section>
 </main>
 <script>
 const keys = ['Temperature','AccelXAxis','AccelYAxis','AccelZAxis','GyroXAxis','GyroYAxis','GyroZAxis'];
+async function refreshEvents() {
+  try {
+    const response = await fetch('/api/events', {cache: 'no-store'});
+    if (!response.ok) return;
+    const events = await response.json();
+    const body = document.getElementById('events');
+    body.replaceChildren();
+    for (const event of events) {
+      const row = body.insertRow();
+      row.insertCell().textContent = new Date(event.time).toLocaleString('vi-VN');
+      const state = row.insertCell();
+      state.textContent = event.state === 'abnormal' ? 'BẤT THƯỜNG' : 'BÌNH THƯỜNG';
+      state.className = event.state;
+      row.insertCell().textContent = event.temperature ? event.temperature + ' \u00b0C' : '--';
+    }
+    if (!events.length) { const cell = body.insertRow().insertCell(); cell.colSpan = 3; cell.textContent = 'Chưa có sự kiện'; }
+  } catch (error) { /* Keep last known history visible. */ }
+}
 async function refresh() {
   const ai = document.getElementById('detection');
   try {
@@ -112,7 +132,9 @@ async function sendMotorCommand(on) {
 document.getElementById('run').addEventListener('click', () => sendMotorCommand(true));
 document.getElementById('stop').addEventListener('click', () => sendMotorCommand(false));
 refresh();
+refreshEvents();
 setInterval(refresh, 2000);
+setInterval(refreshEvents, 5000);
 </script>
 </body></html>
 '''
@@ -134,6 +156,8 @@ def start(gateway):
                 self.respond(200, PAGE, 'text/html; charset=utf-8')
             elif self.path == '/api/status':
                 self.respond(200, json.dumps(gateway.local_status()))
+            elif self.path == '/api/events':
+                self.respond(200, json.dumps(gateway.recent_events(), ensure_ascii=False))
             else:
                 self.respond(404, '{}')
         def do_POST(self):
