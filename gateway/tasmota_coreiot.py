@@ -2,6 +2,9 @@ import getpass
 import json
 import os
 import threading
+import sys
+import local_dashboard
+import detector
 import time
 import paho.mqtt.client as mqtt
 import serial
@@ -12,24 +15,40 @@ KEYS = ('Temperature', 'AccelXAxis', 'AccelYAxis', 'AccelZAxis', 'GyroXAxis', 'G
 lock = threading.Lock()
 motor = None
 motor_state = False
+latest_sensor = None
+latest_sensor_time = 0.0
+latest_detection = None
+mqtt_client = None
 
 def set_motor(state):
-    global motor_state
+    global motor_state, latest_detection
     with lock:
         if motor is None or not motor.is_open:
             raise RuntimeError('YoloUNO serial unavailable')
         motor.write(b'1' if state else b'0')
         motor.flush()
         motor_state = state
+        latest_detection = None
     return state
 
+def local_status():
+    return {'motorAvailable': motor is not None and motor.is_open, 'motorState': motor_state,
+            'sensor': latest_sensor, 'sensorFresh': time.monotonic() - latest_sensor_time < 30, 'detection': latest_detection}
+
+def local_motor_command(state):
+    set_motor(state)
+    if mqtt_client and mqtt_client.is_connected():
+        mqtt_client.publish('v1/devices/me/telemetry', json.dumps({'motorState': state, 'aiActive': False}), qos=1)
+    print('Local motor command:', 'run' if state else 'stop', flush=True)
+
 def main():
-    global motor
+    global motor, latest_sensor, latest_sensor_time, latest_detection, mqtt_client
     username = os.environ.get('COREIOT_USERNAME') or input('CoreIOT MQTT username: ').strip()
     password = os.environ.get('COREIOT_PASSWORD') or getpass.getpass('CoreIOT MQTT password (hidden): ')
     client_id = os.environ.get('COREIOT_CLIENT_ID') or ''
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
     client.username_pw_set(username, password)
+    mqtt_client = client
     def on_connect(c, userdata, flags, reason_code, properties):
         print('CoreIOT MQTT:', 'connected' if not reason_code.is_failure else 'connection refused: ' + str(reason_code), flush=True)
         if not reason_code.is_failure:
@@ -50,7 +69,7 @@ def main():
                 if not isinstance(params, bool):
                     raise ValueError('Expected boolean parameter')
                 state = set_motor(params)
-                c.publish('v1/devices/me/telemetry', json.dumps({'motorState': state}), qos=1)
+                c.publish('v1/devices/me/telemetry', json.dumps({'motorState': state, 'aiActive': False}), qos=1)
                 print('Motor command:', 'run' if state else 'stop', flush=True)
                 response = state
             elif method in ('getMotor', 'getValue'):
@@ -69,6 +88,8 @@ def main():
     time.sleep(2)
     set_motor(False)
     print('YoloUNO connected; motor stop command sent.', flush=True)
+    local_dashboard.start(sys.modules[__name__])
+    print('Local dashboard: http://127.0.0.1:8765', flush=True)
     client.connect('app.coreiot.io', 1883, keepalive=60)
     client.loop_start()
     sensor = None
@@ -97,6 +118,16 @@ def main():
                         except (ValueError, KeyError, TypeError):
                             continue
                         break
+                if measurement and all(k in measurement for k in KEYS):
+                    latest_sensor = {k: measurement[k] for k in KEYS}
+                    latest_sensor_time = time.monotonic()
+                    try:
+                        latest_detection = detector.detect(latest_sensor) if motor_state else None
+                        if latest_detection and client.is_connected():
+                            client.publish('v1/devices/me/telemetry', json.dumps({**latest_detection, 'aiActive': True}), qos=1)
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        latest_detection = None
+                        print('AI model unavailable:', type(exc).__name__, flush=True)
                 if measurement and all(k in measurement for k in KEYS) and client.is_connected():
                     result = client.publish('v1/devices/me/telemetry', json.dumps({k: measurement[k] for k in KEYS}), qos=1)
                     result.wait_for_publish(timeout=5)
