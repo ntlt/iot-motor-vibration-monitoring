@@ -1,35 +1,95 @@
-﻿import getpass
+import getpass
 import json
 import os
+import threading
 import time
 import paho.mqtt.client as mqtt
 import serial
 
-PORT = 'COM6'
+SENSOR_PORT = 'COM6'
+MOTOR_PORT = 'COM5'
 KEYS = ('Temperature', 'AccelXAxis', 'AccelYAxis', 'AccelZAxis', 'GyroXAxis', 'GyroYAxis', 'GyroZAxis')
+lock = threading.Lock()
+motor = None
+motor_state = False
+
+def set_motor(state):
+    global motor_state
+    with lock:
+        if motor is None or not motor.is_open:
+            raise RuntimeError('YoloUNO serial unavailable')
+        motor.write(b'1' if state else b'0')
+        motor.flush()
+        motor_state = state
+    return state
 
 def main():
+    global motor
     username = os.environ.get('COREIOT_USERNAME') or input('CoreIOT MQTT username: ').strip()
     password = os.environ.get('COREIOT_PASSWORD') or getpass.getpass('CoreIOT MQTT password (hidden): ')
     client_id = os.environ.get('COREIOT_CLIENT_ID') or ''
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
     client.username_pw_set(username, password)
-    def on_connect(client, userdata, flags, reason_code, properties):
+    def on_connect(c, userdata, flags, reason_code, properties):
         print('CoreIOT MQTT:', 'connected' if not reason_code.is_failure else 'connection refused: ' + str(reason_code), flush=True)
+        if not reason_code.is_failure:
+            c.subscribe('v1/devices/me/rpc/request/+', qos=1)
+            c.publish('v1/devices/me/telemetry', json.dumps({'motorState': False}), qos=1)
+    def on_disconnect(c, userdata, flags, reason_code, properties):
+        try:
+            set_motor(False)
+            print('MQTT disconnected: motor stop command sent.', flush=True)
+        except (RuntimeError, serial.SerialException):
+            print('MQTT disconnected; could not send motor stop.', flush=True)
+    def on_message(c, userdata, message):
+        try:
+            request = json.loads(message.payload.decode('utf-8'))
+            method = request.get('method')
+            params = request.get('params')
+            if method in ('setMotor', 'setValue'):
+                if not isinstance(params, bool):
+                    raise ValueError('Expected boolean parameter')
+                state = set_motor(params)
+                c.publish('v1/devices/me/telemetry', json.dumps({'motorState': state}), qos=1)
+                print('Motor command:', 'run' if state else 'stop', flush=True)
+                response = state
+            elif method in ('getMotor', 'getValue'):
+                response = motor_state
+            else:
+                raise ValueError('Unsupported method')
+        except (ValueError, KeyError, TypeError, RuntimeError, serial.SerialException):
+            response = {'error': 'Invalid request or YoloUNO unavailable'}
+            print('RPC rejected: invalid request or YoloUNO unavailable.', flush=True)
+        request_id = message.topic.rsplit('/', 1)[-1]
+        c.publish('v1/devices/me/rpc/response/' + request_id, json.dumps(response), qos=1)
     client.on_connect = on_connect
+    client.on_disconnect = on_disconnect
+    client.on_message = on_message
+    motor = serial.Serial(MOTOR_PORT, 115200, timeout=1)
+    time.sleep(2)
+    set_motor(False)
+    print('YoloUNO connected; motor stop command sent.', flush=True)
     client.connect('app.coreiot.io', 1883, keepalive=60)
     client.loop_start()
-    print('Opening', PORT, '- keep ESP32 connected. Ctrl+C to stop.', flush=True)
+    sensor = None
     try:
-        with serial.Serial(PORT, 115200, timeout=1) as device:
-            time.sleep(5)
-            while True:
-                device.reset_input_buffer()
-                device.write(b'Status 8\n')
+        while True:
+            if sensor is None:
+                try:
+                    sensor = serial.Serial(SENSOR_PORT, 115200, timeout=1)
+                    time.sleep(5)
+                    print('MPU6050 serial connected.', flush=True)
+                except serial.SerialException:
+                    print('Waiting for sensor on COM6...', flush=True)
+                    time.sleep(10)
+                    continue
+            try:
+                sensor.reset_input_buffer()
+                sensor.write(b'Status 8\n')
                 deadline = time.monotonic() + 5
                 measurement = None
                 while time.monotonic() < deadline:
-                    line = device.readline().decode('utf-8', errors='replace')
+                    line = sensor.readline().decode('utf-8', errors='replace')
                     marker = line.find('{"StatusSNS"')
                     if marker >= 0:
                         try:
@@ -37,20 +97,25 @@ def main():
                         except (ValueError, KeyError, TypeError):
                             continue
                         break
-                if measurement and all(key in measurement for key in KEYS):
-                    payload = {key: measurement[key] for key in KEYS}
-                    if client.is_connected():
-                        result = client.publish('v1/devices/me/telemetry', json.dumps(payload), qos=1)
-                        result.wait_for_publish(timeout=5)
-                        print(time.strftime('%H:%M:%S'), 'sent' if result.is_published() else 'not acknowledged', json.dumps(payload), flush=True)
-                    else:
-                        print('CoreIOT MQTT is disconnected; retrying.', flush=True)
-                else:
-                    print('No complete MPU6050 response; check cable and sensor.', flush=True)
-                time.sleep(5)
+                if measurement and all(k in measurement for k in KEYS) and client.is_connected():
+                    result = client.publish('v1/devices/me/telemetry', json.dumps({k: measurement[k] for k in KEYS}), qos=1)
+                    result.wait_for_publish(timeout=5)
+                    print('MPU6050 telemetry:', 'sent' if result.is_published() else 'not acknowledged', flush=True)
+                elif not measurement:
+                    print('No MPU6050 response.', flush=True)
+            except (serial.SerialException, OSError):
+                print('Sensor disconnected; waiting for reconnect.', flush=True)
+                try: sensor.close()
+                except serial.SerialException: pass
+                sensor = None
+            time.sleep(5)
     finally:
+        try: set_motor(False)
+        except (RuntimeError, serial.SerialException): pass
         client.disconnect()
         client.loop_stop()
+        if sensor: sensor.close()
+        motor.close()
 
 if __name__ == '__main__':
     try:
@@ -58,6 +123,6 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         print('\nStopped.')
     except serial.SerialException:
-        print('Cannot open COM6. Close Serial Monitor and check the USB cable.')
+        print('Cannot open YoloUNO COM5. Close Serial Monitor and check USB.')
     except OSError:
         print('Network error connecting to CoreIOT; check network access.')
