@@ -68,3 +68,7 @@ Gateway chỉ suy luận khi có lệnh chạy motor, rồi gửi anomaly, anoma
 5. Ghi lại cách thu dữ liệu, số lượng mẫu, phép chia train/test, giới hạn và kết quả AI; không khẳng định độ chính xác nếu chưa có thử nghiệm phù hợp.
 
 Không đưa mật khẩu Wi-Fi, MQTT hay token vào Git. Các đặc tính T01–T15 cần được đối chiếu với đề và minh chứng thực tế; cách tính điểm do giảng viên quyết định.
+
+## Webserver trên YoloUNO
+
+Tạo file `include/wifi_secrets.h` bằng cách sao chép `include/wifi_secrets.example.h`, rồi điền Wi-Fi cá nhân. File cấu hình thật được Git bỏ qua. Build và nạp bằng PlatformIO. YoloUNO thông báo địa chỉ `WEB http://...` qua serial ở 115200 baud. Truy cập địa chỉ đó từ thiết bị cùng mạng để xem trạng thái lệnh và chạy/dừng motor. Lệnh serial `1` và `0` vẫn hoạt động với gateway. Địa chỉ IP có thể đổi khi router cấp lại địa chỉ.

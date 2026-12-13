@@ -4,6 +4,8 @@
 .vscode/launch.json
 .vscode/ipch
 /doc
+
+/include/wifi_secrets.h
 __pycache__/
 *.py[cod]
 /ai/model.joblib

@@ -46,6 +46,26 @@ def set_motor(state):
             detector.reset()
     return state
 
+def sync_motor_feedback():
+    global motor_state, latest_detection, ai_ready_at
+    with lock:
+        if motor is None or not motor.is_open:
+            return
+        while motor.in_waiting:
+            line = motor.readline().decode('utf-8', errors='replace').strip()
+            if line.startswith('WEB '):
+                print('YoloUNO', line, flush=True)
+            elif line in ('Motor run', 'Motor stopped'):
+                state = line == 'Motor run'
+                if state != motor_state:
+                    motor_state = state
+                    ai_ready_at = time.monotonic() + 5 if state else 0.0
+                    latest_detection = None
+                    detector.reset()
+                    if mqtt_client and mqtt_client.is_connected():
+                        mqtt_client.publish('v1/devices/me/telemetry', json.dumps({'motorState': state, 'aiActive': False}), qos=1)
+                    print('YoloUNO web command:', 'run' if state else 'stop', flush=True)
+
 def local_status():
     return {'motorAvailable': motor is not None and motor.is_open, 'motorState': motor_state,
             'sensor': latest_sensor, 'sensorFresh': time.monotonic() - latest_sensor_time < 30, 'detection': latest_detection}
@@ -102,6 +122,8 @@ def main():
     motor = serial.Serial(MOTOR_PORT, 115200, timeout=1)
     time.sleep(2)
     set_motor(False)
+    motor.write(b'?')
+    motor.flush()
     print('YoloUNO connected; motor stop command sent.', flush=True)
     local_dashboard.start(sys.modules[__name__])
     print('Local dashboard: http://127.0.0.1:8765', flush=True)
@@ -111,6 +133,7 @@ def main():
     last_upload = 0.0
     try:
         while True:
+            sync_motor_feedback()
             if sensor is None:
                 try:
                     sensor = serial.Serial(SENSOR_PORT, 115200, timeout=1)
