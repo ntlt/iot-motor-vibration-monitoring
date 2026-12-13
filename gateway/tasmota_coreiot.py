@@ -1,4 +1,7 @@
 import getpass
+import csv
+from datetime import datetime
+from pathlib import Path
 import json
 import os
 import threading
@@ -20,6 +23,32 @@ latest_sensor = None
 latest_sensor_time = 0.0
 latest_detection = None
 mqtt_client = None
+event_path = Path(__file__).resolve().parent / 'events.csv'
+last_event_state = None
+
+def record_detection(result, sensor):
+    global last_event_state
+    state = bool(result['anomaly'])
+    if state == last_event_state:
+        return
+    last_event_state = state
+    try:
+        with event_path.open('a', encoding='utf-8', newline='') as f:
+            writer = csv.writer(f)
+            if f.tell() == 0:
+                writer.writerow(['time', 'state', 'score', 'temperature'])
+            writer.writerow([datetime.now().astimezone().isoformat(timespec='seconds'), 'abnormal' if state else 'normal', result.get('anomalyScore', ''), sensor.get('Temperature', '')])
+    except OSError as exc:
+        last_event_state = None
+        print('Cannot save AI event:', exc, flush=True)
+
+def recent_events():
+    try:
+        with event_path.open(encoding='utf-8', newline='') as f:
+            from collections import deque
+            return list(reversed(deque(csv.DictReader(f), maxlen=30)))
+    except (OSError, csv.Error):
+        return []
 
 def set_motor(state):
     global motor_state, latest_detection, ai_ready_at
@@ -169,6 +198,7 @@ def main():
                                 result = None
                             if result is not None:
                                 latest_detection = result
+                                record_detection(result, latest_sensor)
                                 if client.is_connected():
                                     client.publish('v1/devices/me/telemetry', json.dumps({**result, 'aiActive': True}), qos=1)
                         except (OSError, ValueError, KeyError, TypeError) as exc:
