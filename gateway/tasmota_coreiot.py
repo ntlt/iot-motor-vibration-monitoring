@@ -15,20 +15,35 @@ KEYS = ('Temperature', 'AccelXAxis', 'AccelYAxis', 'AccelZAxis', 'GyroXAxis', 'G
 lock = threading.Lock()
 motor = None
 motor_state = False
+ai_ready_at = 0.0
 latest_sensor = None
 latest_sensor_time = 0.0
 latest_detection = None
 mqtt_client = None
 
 def set_motor(state):
-    global motor_state, latest_detection
+    global motor_state, latest_detection, ai_ready_at
     with lock:
         if motor is None or not motor.is_open:
             raise RuntimeError('YoloUNO serial unavailable')
+        motor.reset_input_buffer()
         motor.write(b'1' if state else b'0')
         motor.flush()
-        motor_state = state
-        latest_detection = None
+        expected = b'Motor run' if state else b'Motor stopped'
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if motor.readline().strip() == expected:
+                break
+        else:
+            if state:
+                motor.write(b'0')
+                motor.flush()
+            raise RuntimeError('YoloUNO did not acknowledge the command')
+        if state != motor_state:
+            motor_state = state
+            ai_ready_at = time.monotonic() + 5 if state else 0.0
+            latest_detection = None
+            detector.reset()
     return state
 
 def local_status():
@@ -93,6 +108,7 @@ def main():
     client.connect('app.coreiot.io', 1883, keepalive=60)
     client.loop_start()
     sensor = None
+    last_upload = 0.0
     try:
         while True:
             if sensor is None:
@@ -105,6 +121,7 @@ def main():
                     time.sleep(10)
                     continue
             try:
+                sample_start = time.monotonic()
                 sensor.reset_input_buffer()
                 sensor.write(b'Status 8\n')
                 deadline = time.monotonic() + 5
@@ -121,25 +138,37 @@ def main():
                 if measurement and all(k in measurement for k in KEYS):
                     latest_sensor = {k: measurement[k] for k in KEYS}
                     latest_sensor_time = time.monotonic()
-                    try:
-                        latest_detection = detector.detect(latest_sensor) if motor_state else None
-                        if latest_detection and client.is_connected():
-                            client.publish('v1/devices/me/telemetry', json.dumps({**latest_detection, 'aiActive': True}), qos=1)
-                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                    with lock:
+                        try:
+                            if motor_state and sample_start >= ai_ready_at:
+                                result = detector.detect(latest_sensor)
+                            else:
+                                result = None
+                            if result is not None:
+                                latest_detection = result
+                                if client.is_connected():
+                                    client.publish('v1/devices/me/telemetry', json.dumps({**result, 'aiActive': True}), qos=1)
+                        except (OSError, ValueError, KeyError, TypeError) as exc:
+                            latest_detection = None
+                            print('AI model unavailable:', type(exc).__name__, flush=True)
+                    if client.is_connected() and latest_sensor_time - last_upload >= 5:
+                        upload = client.publish('v1/devices/me/telemetry', json.dumps(latest_sensor), qos=1)
+                        if upload.rc == mqtt.MQTT_ERR_SUCCESS:
+                            last_upload = latest_sensor_time
+                else:
+                    with lock:
+                        detector.reset()
                         latest_detection = None
-                        print('AI model unavailable:', type(exc).__name__, flush=True)
-                if measurement and all(k in measurement for k in KEYS) and client.is_connected():
-                    result = client.publish('v1/devices/me/telemetry', json.dumps({k: measurement[k] for k in KEYS}), qos=1)
-                    result.wait_for_publish(timeout=5)
-                    print('MPU6050 telemetry:', 'sent' if result.is_published() else 'not acknowledged', flush=True)
-                elif not measurement:
-                    print('No MPU6050 response.', flush=True)
+                    print('No complete MPU6050 response.', flush=True)
             except (serial.SerialException, OSError):
                 print('Sensor disconnected; waiting for reconnect.', flush=True)
                 try: sensor.close()
                 except serial.SerialException: pass
                 sensor = None
-            time.sleep(5)
+                with lock:
+                    detector.reset()
+                    latest_detection = None
+            time.sleep(max(0, 1 - (time.monotonic() - sample_start)))
     finally:
         try: set_motor(False)
         except (RuntimeError, serial.SerialException): pass
