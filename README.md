@@ -39,6 +39,17 @@ python -u gateway/tasmota_coreiot.py
 
 Không gửi mật khẩu qua chat hoặc đưa vào mã nguồn. Gateway mặc định kết nối `app.coreiot.io:1883`, sử dụng chủ đề telemetry và RPC của thiết bị. Mở `http://127.0.0.1:8765` trên laptop để xem số liệu và điều khiển local. CoreIOT cũng có thể gửi RPC `getValue` và `setValue` với tham số boolean. Trạng thái motor trong giao diện là **lệnh được gửi**, không phải phản hồi tốc độ thực tế.
 
+## Xem trên điện thoại
+
+Kết nối điện thoại và máy gateway vào cùng mạng Wi-Fi. Trước khi chạy gateway, bật giao diện di động trong PowerShell:
+
+```powershell
+$env:MOBILE_DASHBOARD = '1'
+python -u gateway/tasmota_coreiot.py
+```
+
+Trên máy gateway chạy `ipconfig` để tìm địa chỉ IPv4 của Wi-Fi, sau đó mở `http://<IPv4-cua-may>:8766` trên điện thoại. Ví dụ, nếu IPv4 là `192.168.1.15`, mở `http://192.168.1.15:8766`. Nếu không mở được, kiểm tra hai thiết bị cùng mạng và cho phép Python qua tường lửa Windows trên mạng riêng. Trang di động chỉ xem dữ liệu, điều khiển động cơ dùng dashboard cục bộ. Giao diện hoạt động khi gateway đang chạy và hiển thị dữ liệu thật từ hệ thống.
+
 ## CoreIOT dashboard và RuleChain
 
 Import `coreiot_mpu6050_dashboard.json` trong mục Dashboards, sau đó chỉnh entity alias trỏ tới thiết bị CoreIOT. Dashboard đọc các key `Temperature`, `AccelXAxis`, `AccelYAxis`, `AccelZAxis`, `GyroXAxis`, `GyroYAxis`, `GyroZAxis`. Số đo gia tốc và con quay hiện là giá trị thô.

@@ -1,6 +1,8 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import threading
+from pathlib import Path
 
 PAGE = '''<!doctype html>
 <html lang="vi">
@@ -178,4 +180,20 @@ def start(gateway):
                 self.respond(503, '{"error":"motor unavailable"}')
     server = ThreadingHTTPServer(('127.0.0.1', 8765), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    if os.environ.get('MOBILE_DASHBOARD') == '1':
+        class MobileHandler(Handler):
+            def do_GET(self):
+                if self.path == '/':
+                    page = (Path(__file__).parent / 'mobile.html').read_text(encoding='utf-8')
+                    return self.respond(200, page, 'text/html; charset=utf-8')
+                if self.path in ('/api/status', '/api/events'):
+                    return super().do_GET()
+                return self.respond(404, '{}')
+
+            def do_POST(self):
+                return self.respond(403, '{"error":"read only"}')
+
+        mobile_server = ThreadingHTTPServer(('0.0.0.0', 8766), MobileHandler)
+        threading.Thread(target=mobile_server.serve_forever, daemon=True).start()
+        print('Mobile dashboard enabled on port 8766', flush=True)
     return server
