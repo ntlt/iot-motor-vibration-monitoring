@@ -6,6 +6,8 @@
 /doc
 
 /include/wifi_secrets.h
+/include/coreiot_secrets.h
+.artifacts/
 __pycache__/
 *.py[cod]
 /ai/model.joblib
